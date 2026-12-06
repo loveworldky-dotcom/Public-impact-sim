@@ -40,9 +40,9 @@ dev = ["pytest>=7.0"]
 policy-impact-sim = "policy_impact_sim.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/loveworldky-dotcom/policy-impact-sim"
-Issues = "https://github.com/loveworldky-dotcom/policy-impact-sim/issues"
-Source = "https://github.com/loveworldky-dotcom/policy-impact-sim"
+Homepage = "https://github.com/loveworldky-dotcom/Public-impact-sim"
+Issues = "https://github.com/loveworldky-dotcom/Public-impact-sim/issues"
+Source = "https://github.com/loveworldky-dotcom/Public-impact-sim"
 
 [tool.setuptools.packages.find]
 where = ["src"]

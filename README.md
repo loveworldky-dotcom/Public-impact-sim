@@ -330,5 +330,5 @@ If you use this in research or a policy memo, cite the repository:
 ```
 Lee, K. (2026). policy-impact-sim: Monte Carlo policy and regulatory impact
 simulator (Version 0.1.0) [Computer software].
-https://github.com/loveworldky-dotcom/policy-impact-sim
+https://github.com/loveworldky-dotcom/Public-impact-sim
 ```
