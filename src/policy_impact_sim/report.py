@@ -525,7 +525,7 @@ section.scenario .context{color:var(--muted);max-width:78ch;margin:0 0 4px}
   box-shadow:var(--shadow)}
 .kpi .k{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);
   margin:0 0 6px}
-.kpi .v{font-size:21px;font-weight:650;letter-spacing:-.01em;margin:0}
+.kpi .v{font-size:19px;line-height:1.3;font-weight:650;letter-spacing:-.01em;margin:0}
 .kpi .s{font-size:13px;color:var(--muted);margin:4px 0 0}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;
   padding:22px 22px 18px;margin:0 0 18px;box-shadow:var(--shadow)}
