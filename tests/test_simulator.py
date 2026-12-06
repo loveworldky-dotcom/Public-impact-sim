@@ -10,12 +10,11 @@ import json
 import math
 import random
 import re
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from policy_impact_sim import (  # noqa: E402
+from policy_impact_sim import (
     ConflictProfile,
     Distribution,
     PolicyAlternative,
@@ -33,9 +32,9 @@ from policy_impact_sim import (  # noqa: E402
     summarise,
     triangular,
 )
-from policy_impact_sim.cli import main as cli_main  # noqa: E402
-from policy_impact_sim.report import render_html, render_json, render_terminal  # noqa: E402
-from policy_impact_sim.simulator import histogram, percentile  # noqa: E402
+from policy_impact_sim.cli import main as cli_main
+from policy_impact_sim.report import render_html, render_json, render_terminal
+from policy_impact_sim.simulator import histogram, percentile
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1] / "src" / "policy_impact_sim"
 

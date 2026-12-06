@@ -13,9 +13,10 @@ import json
 import math
 import os
 import sys
+from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from .simulator import AlternativeResult, ScenarioResult
 
@@ -98,8 +99,9 @@ def render_terminal(result: ScenarioResult, *, color: bool | None = None) -> str
     lines.append(f"Values in {unit}, present value unless stated otherwise.")
     lines.append("")
 
+    interval_label = f"{_pct(result.config.confidence_level)} interval"
     header = (
-        f"{'Alternative':<38}{'NPV':>12}{'95% interval':>24}"
+        f"{'Alternative':<38}{'NPV':>12}{interval_label:>24}"
         f"{'P(NPV>0)':>10}{'Δ vs base':>12}{'P(Δ>0)':>8}"
     )
     lines.append(header)
@@ -420,7 +422,7 @@ def _grouped_bars_svg(
         f"<line class='sv-zero' x1='{left}' y1='{zero:.1f}' x2='{width - right}' "
         f"y2='{zero:.1f}'/>"
     )
-    for group_index, (name, label) in enumerate(zip(stakeholders, labels)):
+    for group_index, (name, label) in enumerate(zip(stakeholders, labels, strict=True)):
         group_center = left + group_width * group_index + group_width / 2
         parts.append(
             f"<text class='sv-label' x='{group_center:.1f}' y='{top + plot_height + 24}' "
@@ -441,7 +443,7 @@ def _grouped_bars_svg(
             )
     legend_x = left
     legend_y = top + plot_height + 48
-    for alt_name, key, color in series:
+    for alt_name, _key, color in series:
         label = _trim(alt_name, 30)
         needed = 22 + 6.3 * len(label)
         if legend_x + needed > width - right:

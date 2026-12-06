@@ -32,9 +32,10 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .models import (
     PolicyAlternative,
@@ -574,7 +575,7 @@ def simulate_scenario(
         if alternative.key == scenario.baseline_key:
             continue
         result = results[alternative.key]
-        deltas = [value - base for value, base in zip(result.npv_samples, baseline_samples)]
+        deltas = [value - base for value, base in zip(result.npv_samples, baseline_samples, strict=True)]
         results[alternative.key] = replace(
             result,
             incremental=IncrementalResult(
