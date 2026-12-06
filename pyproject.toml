@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "policy-impact-sim"
-version = "0.1.0"
+version = "0.2.0"
 description = "Monte Carlo policy and regulatory impact simulator for multi-stakeholder cost-benefit and risk analysis"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,8 @@ keywords = [
     "cost-benefit-analysis",
     "regulatory-sandbox",
     "public-policy",
+    "empirical-priors",
+    "administrative-burden",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",

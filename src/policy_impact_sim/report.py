@@ -13,16 +13,19 @@ import json
 import math
 import os
 import sys
+import unicodedata
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .empirical_priors import EMPIRICAL_BASELINE, EMPIRICAL_TRACKS, baseline_summary
 from .simulator import AlternativeResult, ScenarioResult
 
 __all__ = [
     "render_terminal",
     "render_terminal_all",
+    "render_empirical_baseline",
     "render_html",
     "write_html",
     "render_json",
@@ -58,12 +61,75 @@ def _trim(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def _display_width(text: str) -> int:
+    """Rendered width: East Asian wide characters take two columns."""
+    return sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in text)
+
+
+def _pad(text: str, width: int, right: bool = False) -> str:
+    """Pad to a display width, so mixed Korean and Latin columns line up."""
+    gap = " " * max(0, width - _display_width(text))
+    return gap + text if right else text + gap
+
+
 def _per_entity_label(unit_label: str) -> str:
     """Unit label for the per-entity administrative cost (base unit × 10^6)."""
     parts = unit_label.split()
     if len(parts) == 2 and parts[1] == "bn":
         return f"{parts[0]} thousand"
     return f"{unit_label} ×10⁶"
+
+
+# ---------------------------------------------------------------------------
+# empirical baseline helpers
+# ---------------------------------------------------------------------------
+def _track_stat(key: str):
+    """The reported legal-form row for an alternative key, if there is one."""
+    for track in EMPIRICAL_TRACKS:
+        if track.key == key:
+            return EMPIRICAL_BASELINE.track_stat(track)
+    return None
+
+
+def _delta_badge(rate: float, baseline_rate: float, digits: int = 2) -> str:
+    """A signed percentage-point badge against the 3,091-case baseline."""
+    delta = (rate - baseline_rate) * 100
+    css = "pos" if delta > 0 else ("neg" if delta < 0 else "flat")
+    return f"<span class='badge {css}'>{delta:+.{digits}f}%p</span>"
+
+
+def _terminal_acceptance(result: ScenarioResult, keys: Sequence[str]) -> list[str]:
+    """Compact empirical-acceptance block for the terminal table."""
+    baseline = EMPIRICAL_BASELINE
+    lines = [
+        f"Empirical acceptance · 3,091 baseline {_pct(baseline.acceptance_rate, 2)} "
+        f"({baseline.accepted_total:,}/{baseline.sample_size:,}, 2019-2021)",
+        "-" * 78,
+    ]
+    for key in keys:
+        alt = result.alternatives[key]
+        realised = alt.realised_acceptance
+        if realised is None:
+            continue
+        text = (
+            f"  {_trim(alt.name, 38):<38}{_pct(realised.mean, 1):>7} "
+            f"[{_pct(realised.low, 1)}, {_pct(realised.high, 1)}]"
+        )
+        stat = _track_stat(alt.key)
+        if stat is not None:
+            points = (realised.mean - stat.acceptance_rate) * 100
+            text += f"  reported {_pct(stat.acceptance_rate, 2)} ({points:+.2f}%p)"
+        lines.append(text)
+        shares = alt.outcome_shares or {}
+        risk = " · ".join(
+            f"{label} {_pct(shares[label], 0)}"
+            for label in ("rejected_hard", "delayed", "already_in_force")
+            if label in shares
+        )
+        if risk:
+            lines.append(f"  {'':<38}  rejection mix: {risk}")
+    lines.append("")
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -135,13 +201,18 @@ def render_terminal(result: ScenarioResult, *, color: bool | None = None) -> str
     lines.append("-" * len(header2))
     for key in result.order:
         alt = result.alternatives[key]
+        ratio = (
+            f"{alt.benefit_cost_ratio:>6.2f}"
+            if math.isfinite(alt.benefit_cost_ratio)
+            else f"{'n/a':>6}"
+        )
         lines.append(
             f"{_trim(alt.name, 36):<38}{_pct(alt.overall_compliance.mean):>11}"
             f"{_fmt(alt.admin_burden_pv.mean):>10}"
             f"{alt.admin_burden_per_entity_year * 1_000_000:>14,.0f}"
             f"{_fmt(alt.expected_conflict_cost_pv.mean):>12}"
             f"{_pct(alt.conflict_probability_at_least_one):>12}"
-            f"{alt.benefit_cost_ratio:>6.2f}"
+            f"{ratio}"
         )
     lines.append("")
 
@@ -161,6 +232,10 @@ def render_terminal(result: ScenarioResult, *, color: bool | None = None) -> str
                  f"({_fmt(best.stakeholder(best.worst_off_stakeholder).welfare_pv.mean)} {unit})")
     lines.append("")
 
+    acceptance_ids = [key for key in result.order if result.alternatives[key].has_acceptance]
+    if acceptance_ids:
+        lines.extend(_terminal_acceptance(result, acceptance_ids))
+
     lines.append(f"{'Stakeholder':<14}" + "".join(
         f"{_trim(result.alternatives[key].name, 18):>20}" for key in result.order
     ))
@@ -173,6 +248,45 @@ def render_terminal(result: ScenarioResult, *, color: bool | None = None) -> str
         lines.append(row)
     lines.append("")
     lines.append("Welfare = discounted benefits − costs − conflict losses − setup costs.")
+    return "\n".join(lines)
+
+
+def render_empirical_baseline() -> str:
+    """Plain-text view of the 3,091-case baseline, for the CLI."""
+    baseline = EMPIRICAL_BASELINE
+    lines = [
+        f"Empirical baseline · {baseline.sample_size:,} local-government regulatory "
+        f"reform proposals, {baseline.period}",
+        "=" * 96,
+        "Outcome                                    Cases    Share",
+        "-" * 96,
+    ]
+    for row in baseline.outcomes.all_rows:
+        lines.append(
+            "  "
+            + _pad(_trim(row.label_ko, 38), 38)
+            + f"{row.count:>8,}{_pct(row.share, 2):>9}"
+        )
+    lines.append("")
+    header = (
+        f"{'Legal form':<40}{'Proposals':>10}{'Accepted':>10}{'Rate':>8}"
+        f"{'vs baseline':>13}"
+    )
+    lines.append(header)
+    lines.append("-" * len(header))
+    for track in EMPIRICAL_TRACKS:
+        stat = baseline.track_stat(track)
+        points = (stat.acceptance_rate - baseline.acceptance_rate) * 100
+        lines.append(
+            "  "
+            + _pad(_trim(track.label_ko, 38), 38)
+            + f"{stat.count:>10,}{stat.accepted or 0:>10,}"
+            + f"{_pct(stat.acceptance_rate, 2):>8}{points:>+12.2f}%p"
+        )
+    lines.append("")
+    lines.append(f"Source: {baseline.citation}")
+    lines.append(f"        {baseline.citation_en}")
+    lines.append("Legal-form differences are not statistically significant (χ²=5.7, df=4, p=.225).")
     return "\n".join(lines)
 
 
@@ -566,6 +680,16 @@ ul.plain li{margin:4px 0}
 footer{border-top:1px solid var(--line);padding:26px 0 50px;color:var(--muted);
   font-size:13px}
 .small{font-size:12.5px;color:var(--muted)}
+section.empirical{background:var(--panel);border-bottom:1px solid var(--line);
+  padding:30px 0 26px}
+section.empirical h2{margin:4px 0 8px;font-size:22px;letter-spacing:-.01em}
+section.empirical .card{margin:18px 0 0}
+.chips b{color:var(--ink);font-weight:650}
+.badge{display:inline-block;border-radius:6px;padding:2px 7px;font-size:12px;
+  font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.badge.pos{background:rgba(15,122,82,.14);color:var(--pos)}
+.badge.neg{background:rgba(179,38,30,.14);color:var(--neg)}
+.badge.flat{background:var(--chip);color:var(--muted)}
 @media (max-width:640px){
   h1{font-size:24px} .card{padding:16px 14px} th,td{padding:7px 6px;font-size:12.5px}
   .table-scroll{overflow-x:auto}
@@ -661,6 +785,11 @@ def _risk_table(result: ScenarioResult) -> str:
     rows: list[str] = []
     for key in result.order:
         alt = result.alternatives[key]
+        ratio = (
+            f"{alt.benefit_cost_ratio:.2f}×"
+            if math.isfinite(alt.benefit_cost_ratio)
+            else "n/a"
+        )
         rows.append(
             "<tr>"
             f"<td><b>{_esc(alt.name)}</b></td>"
@@ -671,7 +800,7 @@ def _risk_table(result: ScenarioResult) -> str:
             f"<td>{_fmt(alt.expected_conflict_cost_pv.mean)}</td>"
             f"<td>{_fmt(alt.admin_burden_pv.mean)}</td>"
             f"<td>{alt.admin_burden_per_entity_year * 1_000_000:,.0f}</td>"
-            f"<td>{alt.benefit_cost_ratio:.2f}×</td>"
+            f"<td>{ratio}</td>"
             "</tr>"
         )
     header = (
@@ -753,6 +882,141 @@ def _alternative_tags(result: ScenarioResult, key: str) -> tuple[str, ...]:
     return tuple(tags)
 
 
+def _pairwise_acceptance(result: ScenarioResult) -> list[tuple[str, str, float]]:
+    """P(track A's acceptance probability > track B's), run by run."""
+    alternatives = [
+        result.alternatives[key]
+        for key in result.order
+        if result.alternatives[key].acceptance_samples
+    ]
+    pairs: list[tuple[str, str, float]] = []
+    for index, first in enumerate(alternatives):
+        for second in alternatives[index + 1:]:
+            left = first.acceptance_samples or ()
+            right = second.acceptance_samples or ()
+            count = min(len(left), len(right))
+            if not count:
+                continue
+            wins = sum(1 for a, b in zip(left[:count], right[:count], strict=True) if a > b)
+            pairs.append((first.name, second.name, wins / count))
+    return pairs
+
+
+def _empirical_banner() -> str:
+    """Top-of-report block: the 3,091-case empirical baseline."""
+    baseline = EMPIRICAL_BASELINE
+    tokens = "".join(
+        f"<li><b>{row.count:,}</b> {_esc(row.label_ko)} · {_pct(row.share, 2)}</li>"
+        for row in baseline.outcomes.all_rows
+        if row.key != "unassigned"
+    )
+    source_html = (
+        f"출처: {_esc(baseline.citation)} 전체 통계만 수록했으며 건의문·개별 과제 "
+        f"자료는 포함하지 않습니다. {_esc(baseline.citation_en)}"
+    )
+    rows = []
+    for track in EMPIRICAL_TRACKS:
+        stat = baseline.track_stat(track)
+        prior = baseline.track_prior(track)
+        rows.append(
+            "<tr>"
+            f"<td><b>{_esc(track.label)}</b>"
+            f"<span class='small'>{_esc(track.label_ko)}</span></td>"
+            f"<td>{stat.count:,}</td>"
+            f"<td>{stat.accepted:,}</td>"
+            f"<td>{_pct(stat.acceptance_rate, 2)}</td>"
+            f"<td>{_delta_badge(stat.acceptance_rate, baseline.acceptance_rate)}</td>"
+            f"<td class='small'>{_esc(prior.note)}</td>"
+            "</tr>"
+        )
+    return (
+        "<section class='empirical' id='empirical-baseline'><div class='wrap'>"
+        "<p class='eyebrow'>Empirical baseline · 실증 기준선</p>"
+        "<h2>3,091건 실증 기준선(Baseline) 대비 시뮬레이션 결과</h2>"
+        f"<p class='lede'>2019~2021년 17개 광역자치단체가 56개 중앙행정기관에 제출한 "
+        f"규제개선 건의과제 <b>{baseline.sample_size:,}건</b>의 판정 분포입니다. "
+        f"수용은 {baseline.accepted_total:,}건({_pct(baseline.acceptance_rate, 2)})인 반면 "
+        f"수용곤란은 {baseline.outcome('rejected_hard').count:,}건"
+        f"({_pct(baseline.outcome('rejected_hard').share, 2)})으로 가장 큰 비중을 "
+        "차지했습니다.</p>"
+        f"<ul class='chips'>{tokens}</ul>"
+        "<div class='card'>"
+        "<h3>규제수준(법령 형식)별 수용률</h3>"
+        "<p class='note'>건의가 개선을 요구한 규범의 위계별 수용률과, 전체 기준선"
+        f"({_pct(baseline.acceptance_rate, 2)}) 대비 차이입니다. 로지스틱 회귀에서는 "
+        "법령 형식의 효과가 유의하지 않았습니다(χ²=5.7, df=4, p=.225).</p>"
+        "<div class='table-scroll'><table><thead><tr><th>Track</th><th>건의</th>"
+        "<th>수용</th><th>수용률</th><th>기준선 대비</th><th>Prior</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f"<p class='small'>{source_html}</p>"
+        "</div>"
+        "</div></section>"
+    )
+
+
+def _empirical_card(result: ScenarioResult) -> str:
+    """Per-scenario comparison of simulated acceptance against the baseline."""
+    baseline = EMPIRICAL_BASELINE
+    unit = result.scenario.unit_label
+    rows = []
+    for key in result.order:
+        alt = result.alternatives[key]
+        if not alt.has_acceptance or alt.realised_acceptance is None:
+            continue
+        shares = alt.outcome_shares or {}
+        stat = _track_stat(alt.key)
+        reference = baseline.acceptance_rate
+        realised = alt.realised_acceptance
+        reported = (
+            f"<span class='small'>reported {_pct(stat.acceptance_rate, 2)}</span>"
+            if stat is not None
+            else ""
+        )
+        rows.append(
+            "<tr>"
+            f"<td><b>{_esc(alt.name)}</b></td>"
+            f"<td>{_meter(realised.mean, '#2f6fed')}{_pct(realised.mean, 1)}"
+            f"<span class='small'> [{_pct(realised.low, 1)}, {_pct(realised.high, 1)}]</span></td>"
+            f"<td>{_pct(reference, 2)} {reported}</td>"
+            f"<td>{_delta_badge(realised.mean, reference)}</td>"
+            f"<td>{_pct(shares.get('rejected_hard', 0.0), 1)}</td>"
+            f"<td>{_pct(shares.get('delayed', 0.0), 1)}</td>"
+            f"<td>{_pct(shares.get('already_in_force', 0.0), 1)}</td>"
+            f"<td>{_fmt(alt.npv.mean)}"
+            f"<span class='small'> [{_fmt(alt.npv.low)}, {_fmt(alt.npv.high)}]</span></td>"
+            "</tr>"
+        )
+    pairs = _pairwise_acceptance(result)
+    overlap = "".join(
+        f"<li>P({_esc(_trim(first, 44))} &gt; {_esc(_trim(second, 44))}) = {_pct(probability, 0)}</li>"
+        for first, second, probability in pairs
+    )
+    overlap_block = (
+        f"<p class='note'><b>Prior overlap.</b> How often one track draws a higher "
+        f"acceptance probability than another, across runs:</p><ul class='plain'>{overlap}</ul>"
+        if overlap
+        else ""
+    )
+    return (
+        "<div class='card'>"
+        "<h3>3,091건 실증 기준선 대비: 수용·반려·지연 리스크</h3>"
+        "<p class='note'>Acceptance is drawn per run from a Beta prior built on the "
+        "reported counts; a run that is not accepted is labelled with a rejection "
+        "type. A rejection-type rate is an <i>allocation</i>: the source reports the "
+        "mix for all 2,681 non-accepted proposals, not by legal form.</p>"
+        "<div class='table-scroll'><table><thead><tr><th>Track</th>"
+        "<th>Simulated acceptance</th><th>3,091 baseline</th><th>vs baseline</th>"
+        "<th>수용곤란</th><th>중장기검토</th><th>기시행</th>"
+        f"<th>Expected NPV ({_esc(unit)})</th></tr></thead>"
+        f"<tbody>{''.join(rows)}</tbody></table></div>"
+        f"{overlap_block}"
+        "<p class='small'>Expected NPV is the reform's NPV weighted by the empirical "
+        "probability of acceptance: a rejected proposal changes nothing and costs "
+        "nothing in this model.</p>"
+        "</div>"
+    )
+
+
 def _scenario_section(result: ScenarioResult, index: int) -> str:
     scenario = result.scenario
     unit = scenario.unit_label
@@ -794,6 +1058,16 @@ def _scenario_section(result: ScenarioResult, index: int) -> str:
             ),
         ]
     )
+
+    if result.scenario.is_empirical:
+        top = result.best
+        if top.realised_acceptance is not None:
+            kpis += _kpi(
+                "Acceptance · 3,091 baseline",
+                _pct(top.realised_acceptance.mean, 1),
+                f"top-ranked track · empirical baseline "
+                f"{_pct(EMPIRICAL_BASELINE.acceptance_rate, 2)}",
+            )
 
     absolute = [
         (
@@ -862,7 +1136,8 @@ def _scenario_section(result: ScenarioResult, index: int) -> str:
         "status quo.</p>"
         f"{_decision_table(result)}"
         "</div>"
-        "<div class='card'>"
+        + (_empirical_card(result) if result.scenario.is_empirical else "")
+        + "<div class='card'>"
         "<h3>Distribution of outcomes</h3>"
         "<p class='note'>Every alternative is simulated " + f"{result.config.runs:,}" + " times; wide spreads mean the "
         "decision is sensitive to assumptions, not that the estimate is wrong.</p>"
@@ -926,10 +1201,19 @@ def render_html(
     )
     subtitle = subtitle or (
         "Monte Carlo appraisal of regulatory options across business, SMEs, citizens "
-        "and the regulator. Figures are illustrative model inputs, not official estimates."
+        "and the regulator. Figures are illustrative model inputs, not official estimates; "
+        "where an empirical acceptance baseline is shown, its source is cited in the banner."
     )
     stamp = generated_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     runs = first.config.runs
+    empirical = any(result.scenario.is_empirical for result in results)
+    banner = _empirical_banner() if empirical else ""
+    empirical_chip = (
+        f"<li>3,091-case empirical baseline · "
+        f"{_pct(EMPIRICAL_BASELINE.acceptance_rate, 2)} accepted</li>"
+        if empirical
+        else ""
+    )
 
     return (
         "<!doctype html>\n<html lang='en'>\n<head>\n<meta charset='utf-8'>\n"
@@ -948,8 +1232,10 @@ def render_html(
         f"<li>{_pct(first.config.confidence_level)} intervals</li>"
         f"<li>{_esc(unit)}</li>"
         f"<li>{len(results)} scenarios</li>"
+        f"{empirical_chip}"
         f"<li>generated {stamp}</li>"
         "</ul></div></header>"
+        f"{banner}"
         f"<nav class='tabs' role='tablist'><div class='wrap'>{tabs}</div></nav>"
         f"<main>{sections}</main>"
         "<footer><div class='wrap'>"
@@ -957,8 +1243,9 @@ def render_html(
         "structures uncertainty and makes trade-offs visible; it does not replace a "
         "formal regulatory impact assessment, legal review or stakeholder "
         "consultation.</p>"
-        "<p class='small'>All figures are illustrative model inputs. No personal "
-        "data, unpublished research material or third-party confidential information "
+        "<p class='small'>Benefit and cost figures are illustrative model inputs; where an "
+        "empirical acceptance baseline is shown, the published study behind it is cited "
+        "in full. No personal data, row-level records or unpublished research material "
         "is included. MIT licensed.</p>"
         "</div></footer>"
         f"<script>{_JS}</script>"
@@ -982,8 +1269,13 @@ def render_json(results: Sequence[ScenarioResult], *, indent: int = 2) -> str:
     """Serialise results as JSON."""
     payload = {
         "tool": "policy-impact-sim",
-        "format_version": 1,
+        "format_version": 2,
         "generated_at": datetime.now(timezone.utc).isoformat(),
+        "empirical_baseline": (
+            baseline_summary()
+            if any(result.scenario.is_empirical for result in results)
+            else None
+        ),
         "scenarios": [result.as_dict() for result in results],
     }
     return json.dumps(payload, ensure_ascii=False, indent=indent)

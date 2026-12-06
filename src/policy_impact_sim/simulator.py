@@ -23,6 +23,13 @@ Model mechanics (also summarised in the README):
 * Conflict events are Bernoulli draws per stakeholder per year, with the annual
   probability conditioned on the phase-in; the cost of an event is drawn from a
   heavy-tailed distribution.
+* When an alternative carries an :class:`~policy_impact_sim.models.AcceptancePrior`
+  (an empirical prior that the proposal is accepted at all), one acceptance draw
+  is made per run *before* the money flows.  A rejected run changes nothing: all
+  benefits, costs, administrative burden and conflict are zero, and the run is
+  labelled with the rejection type (수용곤란, 중장기검토, 기시행, ...) drawn from
+  the prior's outcome mix.  Expected NPV is therefore the reform's NPV weighted
+  by the empirical probability of acceptance.
 * Net present value discounts years ``1..horizon`` at ``discount_rate``; setup
   costs fall in year 0 and are not discounted.
 """
@@ -32,6 +39,7 @@ from __future__ import annotations
 import math
 import random
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -250,6 +258,19 @@ class AlternativeResult:
     benefit_cost_ratio: float
     worst_off_stakeholder: str
     incremental: IncrementalResult | None = None
+    acceptance_prior: float | None = None
+    """Mean of the acceptance prior (analytic, not simulated); ``None`` when the
+    alternative is treated as certain to be implemented."""
+    realised_acceptance: Estimate | None = None
+    """Simulated share of runs in which the proposal was accepted."""
+    outcome_shares: Mapping[str, float] | None = None
+    """Simulated share of runs by outcome label, including ``accepted``."""
+    acceptance_samples: tuple[float, ...] | None = None
+    """Acceptance probability drawn in each run, in run order."""
+
+    @property
+    def has_acceptance(self) -> bool:
+        return self.acceptance_prior is not None
 
     @property
     def worst_off_label(self) -> str:
@@ -279,12 +300,33 @@ class AlternativeResult:
                 self.conflict_probability_at_least_one, 4
             ),
             "expected_conflict_cost_pv": self.expected_conflict_cost_pv.as_dict(digits),
-            "benefit_cost_ratio": round(self.benefit_cost_ratio, digits),
+            "benefit_cost_ratio": (
+                round(self.benefit_cost_ratio, digits)
+                if math.isfinite(self.benefit_cost_ratio)
+                else None
+            ),
             "worst_off_stakeholder": self.worst_off_stakeholder,
             "stakeholders": {
                 name: value.as_dict(digits) for name, value in self.stakeholders.items()
             },
             "incremental": self.incremental.as_dict(digits) if self.incremental else None,
+            "acceptance": (
+                {
+                    "prior_mean": round(self.acceptance_prior, 6),
+                    "simulated": (
+                        self.realised_acceptance.as_dict(4)
+                        if self.realised_acceptance
+                        else None
+                    ),
+                    "outcome_shares": (
+                        {key: round(share, 4) for key, share in self.outcome_shares.items()}
+                        if self.outcome_shares
+                        else None
+                    ),
+                }
+                if self.acceptance_prior is not None
+                else None
+            ),
         }
 
 
@@ -362,6 +404,36 @@ class _RunOutcome:
     annual_net: tuple[float, ...]
     total_benefit_pv: float
     total_cost_pv: float
+    acceptance: float | None = None
+    outcome: str = "accepted"
+
+
+def _zero_outcome(
+    scenario: PolicyScenario,
+    alternative: PolicyAlternative,
+    config: SimulationConfig,
+    probability: float,
+    outcome: str,
+) -> _RunOutcome:
+    """A run in which the proposal was not accepted: nothing changes."""
+    horizon = config.horizon_for(scenario)
+    zeros = {profile.stakeholder.value: 0.0 for profile in alternative.profiles}
+    return _RunOutcome(
+        npv=0.0,
+        welfare=dict(zeros),
+        benefits=dict(zeros),
+        costs=dict(zeros),
+        conflict_costs=dict(zeros),
+        compliance=dict(zeros),
+        admin_pv=0.0,
+        setup_total=0.0,
+        conflict_event=False,
+        annual_net=tuple([0.0] * horizon),
+        total_benefit_pv=0.0,
+        total_cost_pv=0.0,
+        acceptance=probability,
+        outcome=outcome,
+    )
 
 
 def _simulate_run(
@@ -373,6 +445,13 @@ def _simulate_run(
 ) -> _RunOutcome:
     horizon = config.horizon_for(scenario)
     factors = config.discount_factors(horizon)
+
+    acceptance = None
+    outcome = "accepted"
+    if alternative.acceptance is not None:
+        acceptance, outcome = alternative.acceptance.draw(rng)
+        if outcome != "accepted":
+            return _zero_outcome(scenario, alternative, config, acceptance, outcome)
 
     benefits: dict[str, float] = {}
     costs: dict[str, float] = {}
@@ -451,6 +530,8 @@ def _simulate_run(
         annual_net=tuple(annual_net),
         total_benefit_pv=total_benefit_pv,
         total_cost_pv=total_cost_pv,
+        acceptance=acceptance,
+        outcome=outcome,
     )
 
 
@@ -540,6 +621,23 @@ def simulate_scenario(
 
         worst = min(stakeholders.values(), key=lambda item: item.welfare_pv.mean)
 
+        realised_acceptance: Estimate | None = None
+        outcome_shares: dict[str, float] | None = None
+        acceptance_samples: tuple[float, ...] | None = None
+        if alternative.acceptance is not None:
+            acceptance_samples = tuple(
+                run[key].acceptance for run in runs if run[key].acceptance is not None
+            )
+            # The prior's own spread, not the 0/1 acceptance flag: the question is
+            # "how sure are we about the acceptance probability?", and a 0/1 sample
+            # would answer it with a [0%, 100%] interval.
+            realised_acceptance = summarise(acceptance_samples, confidence)
+            counts = Counter(run[key].outcome for run in runs)
+            labels = ["accepted"] + [
+                name for name, _ in alternative.acceptance.outcome_mix if name != "accepted"
+            ]
+            outcome_shares = {name: counts.get(name, 0) / config.runs for name in labels}
+
         results[key] = AlternativeResult(
             key=key,
             name=alternative.name,
@@ -568,6 +666,14 @@ def simulate_scenario(
             benefit_cost_ratio=ratio,
             worst_off_stakeholder=worst.stakeholder.value,
             incremental=None,
+            acceptance_prior=(
+                alternative.acceptance.probability.mean()
+                if alternative.acceptance is not None
+                else None
+            ),
+            realised_acceptance=realised_acceptance,
+            outcome_shares=outcome_shares,
+            acceptance_samples=acceptance_samples,
         )
 
     baseline_samples = results[scenario.baseline_key].npv_samples

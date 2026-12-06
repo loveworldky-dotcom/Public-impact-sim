@@ -8,6 +8,7 @@ Examples::
     policy-impact-sim --output-html report.html        # standalone HTML report
     policy-impact-sim --output-json results.json --quiet
     policy-impact-sim --list-scenarios
+    policy-impact-sim --empirical-baseline          # the 3,091-case prior table
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .report import render_terminal_all, write_html, write_json
+from .report import render_empirical_baseline, render_terminal_all, write_html, write_json
 from .scenarios import SCENARIOS, load_scenarios
 from .simulator import SimulationConfig, simulate_scenarios
 
@@ -50,6 +51,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--list-scenarios",
         action="store_true",
         help="list the built-in scenarios and exit",
+    )
+    parser.add_argument(
+        "--empirical-baseline",
+        action="store_true",
+        help="print the 3,091-case empirical baseline that the empirical_3091 "
+        "scenario uses, and exit",
     )
     parser.add_argument(
         "--runs", "-n", type=int, default=2000, help="Monte Carlo iterations (default 2000)"
@@ -91,6 +98,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         for key, scenario in SCENARIOS.items():
             print(f"{key:<24} {scenario.title}")
             print(f"{'':<24} {scenario.summary}")
+        return 0
+
+    if args.empirical_baseline:
+        print(render_empirical_baseline())
         return 0
 
     try:

@@ -1,8 +1,11 @@
-"""Three built-in scenarios.
+"""Built-in scenarios: three illustrative, one empirical.
 
-Every scenario is a *model*, not an official estimate: the numbers are
-illustrative inputs elicited for demonstration and clearly marked as such in the
-reports.  They contain no personal data and no unpublished research material.
+Every scenario is a *model*, not an official estimate.  The three illustrative
+scenarios contain expert-elicited, made-up numbers used for demonstration.  The
+fourth, :data:`EMPIRICAL_3091`, keeps made-up benefit magnitudes but takes its
+acceptance probabilities from a published empirical study of 3,091 local
+government regulatory reform proposals (2019-2021), cited in
+:mod:`policy_impact_sim.empirical_priors`.
 
 1. :data:`LOCAL_BUSINESS_REFORM` -- a city weighs a negative-list reform of its
    permit and location rules for neighbourhood businesses.
@@ -10,8 +13,10 @@ reports.  They contain no personal data and no unpublished research material.
    innovative services.
 3. :data:`PLATFORM_CO_REGULATION` -- penalties and co-regulation for large
    digital platforms and their dependent sellers.
+4. :data:`EMPIRICAL_3091` -- the same reform pursued by statute, by decree and by
+   administrative rule, priced with the 3,091-case acceptance baseline.
 
-Each scenario compares the status quo with two reforms, describes every
+Each scenario compares the status quo with two or more reforms, describes every
 alternative for the same four stakeholder groups, and states its caveats so a
 reader can see exactly what the model does and does not claim.
 """
@@ -20,6 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from .empirical_priors import EMPIRICAL_BASELINE, empirical_track
 from .models import (
     ConflictProfile,
     PolicyAlternative,
@@ -36,6 +42,7 @@ __all__ = [
     "LOCAL_BUSINESS_REFORM",
     "SANDBOX_PILOT",
     "PLATFORM_CO_REGULATION",
+    "EMPIRICAL_3091",
     "SCENARIOS",
     "available_scenarios",
     "get_scenario",
@@ -758,9 +765,201 @@ PLATFORM_CO_REGULATION = PolicyScenario(
 )
 
 
+# ---------------------------------------------------------------------------
+# 4. the same reform through three legal routes, priced with the 3,091-case baseline
+# ---------------------------------------------------------------------------
+def _empirical_profiles() -> tuple[StakeholderProfile, ...]:
+    """One illustrative reform, described for all four stakeholder groups.
+
+    The magnitudes are made-up elicitations (as in every other scenario).  They
+    are held identical across the three legal-form tracks on purpose, so that the
+    difference in expected NPV comes only from the empirical acceptance priors.
+    """
+    return (
+        _profile(
+            Stakeholder.BUSINESS,
+            (2.60, 3.40, 4.40),
+            (1.00, 1.30, 1.70),
+            compliance=0.85,
+            conflict_probability=0.03,
+            conflict_median=6.0,
+            description=(
+                "Firms in the regulated activity gain from a lighter rule and "
+                "carry the remaining compliance cost."
+            ),
+        ),
+        _profile(
+            Stakeholder.SME,
+            (1.40, 1.90, 2.50),
+            (0.50, 0.70, 1.00),
+            compliance=0.78,
+            conflict_probability=0.02,
+            conflict_median=3.0,
+            description="Small businesses and would-be entrants gain the most per unit of turnover.",
+        ),
+        _profile(
+            Stakeholder.CITIZENS,
+            (1.80, 2.40, 3.10),
+            None,
+            compliance=0.92,
+            conflict_probability=0.02,
+            conflict_median=2.0,
+            description="Residents gain choice and lower prices; a safety complaint channel stays open.",
+        ),
+        _profile(
+            Stakeholder.REGULATOR,
+            (0.50, 0.70, 1.00),
+            None,
+            compliance=1.0,
+            conflict_probability=0.01,
+            conflict_median=3.0,
+            description="The ministry gains a simpler rule to administer and a defensible record.",
+        ),
+    )
+
+
+def _empirical_alternative(
+    track_key: str,
+    *,
+    name: str,
+    summary: str,
+    mechanism: str,
+    tags: tuple[str, ...],
+) -> PolicyAlternative:
+    """Build one legal-form track with its empirical acceptance prior."""
+    track = empirical_track(track_key)
+    stat = EMPIRICAL_BASELINE.track_stat(track)
+    return PolicyAlternative(
+        key=track.key,
+        name=name,
+        summary=summary,
+        mechanism=mechanism,
+        admin_burden=triangular(0.30, 0.45, 0.70),
+        profiles=_empirical_profiles(),
+        phase_in=(0.50, 0.85, 1.00, 1.00, 1.00),
+        tags=(
+            *tags,
+            f"acceptance {stat.acceptance_rate * 100:.2f}% ({stat.accepted:,}/{stat.count:,})",
+        ),
+        acceptance=EMPIRICAL_BASELINE.track_prior(track),
+    )
+
+
+EMPIRICAL_3091 = PolicyScenario(
+    key="empirical_3091",
+    title="Empirical Reform Tracks (3,091-case baseline)",
+    summary=(
+        "The same regulatory reform pursued through three legal routes -- a statute, "
+        "a decree or ministerial rule, and an administrative rule -- priced with the "
+        "observed acceptance rates of 3,091 local-government reform proposals "
+        "(2019-2021, 이기영 2026 박사학위논문)."
+    ),
+    context=(
+        "Between 2019 and 2021 local governments submitted 3,091 regulatory reform "
+        "proposals to central ministries; 410 (13.26%) were accepted, 1,534 (49.63%) "
+        "were not acceptable, 347 (11.23%) were referred to medium/long-term review and "
+        "377 (12.20%) were already in force. Acceptance rose as the legal form fell: "
+        "12.64% for statutes, 12.84% for decrees, 14.90% for ministerial rules and "
+        "14.25% for directives and below -- a descriptive gradient the dissertation's "
+        "logistic models could not distinguish from zero (χ²=5.7, df=4, p=.225)."
+    ),
+    jurisdiction="Republic of Korea: local proposals reviewed by central ministries, 2019-2021",
+    regulated_entities=1_200,
+    baseline_key="no_proposal",
+    alternatives=(
+        PolicyAlternative(
+            key="no_proposal",
+            name="No proposal: the current rule stands",
+            summary=(
+                "The local government does not submit the reform. Nothing is spent and "
+                "nothing changes, so this is the reference case against which a proposal "
+                "is weighed."
+            ),
+            mechanism="No submission; the existing rule and its burden continue.",
+            admin_burden=constant(0.0),
+            profiles=tuple(
+                _profile(
+                    stakeholder,
+                    (0.0, 0.0, 0.0),
+                    None,
+                    compliance=1.0,
+                    description="No change from the current situation.",
+                )
+                for stakeholder in Stakeholder
+            ),
+            phase_in=(1.0, 1.0, 1.0, 1.0, 1.0),
+            tags=("reference case", "no submission"),
+        ),
+        _empirical_alternative(
+            "statute",
+            name="Statute amendment (법률 개정)",
+            summary=(
+                "The reform is written into an Act and needs a National Assembly vote. "
+                "143 of 1,131 statute-level proposals were accepted (12.64%)."
+            ),
+            mechanism="Government bill, standing-committee review, plenary vote, promulgation.",
+            tags=("statute", "highest procedural hurdle"),
+        ),
+        _empirical_alternative(
+            "subordinate_statute",
+            name="Decree or ministerial rule (시행령·시행규칙)",
+            summary=(
+                "The reform is made by amending an enforcement decree or a ministerial "
+                "rule. 194 of 1,418 such proposals were accepted (13.68%)."
+            ),
+            mechanism=(
+                "Legislative-review screening and a Cabinet meeting for a decree; "
+                "ministerial approval for a ministerial rule."
+            ),
+            tags=("decree", "ministerial rule"),
+        ),
+        _empirical_alternative(
+            "administrative_rule",
+            name="Administrative rule or procedure (훈령·고시·예규·지침)",
+            summary=(
+                "The reform is made inside the ministry's own guidance -- a notice, a "
+                "directive or a procedure change. 61 of 428 such proposals were accepted "
+                "(14.25%)."
+            ),
+            mechanism="Ministry-internal amendment of a notice, directive, example or guidance.",
+            tags=("administrative rule", "procedure simplification"),
+        ),
+    ),
+    caveats=(
+        "Acceptance probabilities come from the 3,091-proposal census (2019-2021) and "
+        "are priors, not forecasts; benefit and cost magnitudes are illustrative "
+        "elicitations, as in every other scenario.",
+        "All three tracks describe the same reform at the same assumed scale, so the "
+        "only difference between them is the empirical acceptance prior. In practice a "
+        "statute usually reaches further than a notice.",
+        "The logistic models in the source found no statistically significant difference "
+        "in acceptance across legal forms (χ²=5.7, df=4, p=.225). The track ordering is "
+        "descriptive and the priors overlap substantially.",
+        "Rejection types (수용곤란/중장기검토/기시행/대안제시/회신미확인) are reported for "
+        "the pool of 2,681 non-accepted proposals only; applying the mix to one track is "
+        "an allocation assumption.",
+        "A proposal that is not accepted is modelled as a run with zero benefit and zero "
+        "cost. Drafting, lobbying and delay costs are not counted.",
+    ),
+    references=(
+        "이기영 (2026). 상향식 규제개혁 거버넌스에 관한 연구: 지방자치단체의 규제개혁을 "
+        "중심으로 [박사학위논문, 서울대학교 행정대학원].",
+        "Gormley, W. T. (1986). Regulatory issue networks in a federal system. Polity, 18(4), "
+        "595-620.",
+        "Neshkova, M. I. (2014). Salience and complexity in supranational policymaking. "
+        "Policy Studies Journal.",
+    ),
+)
+
+
 SCENARIOS: Mapping[str, PolicyScenario] = {
     scenario.key: scenario
-    for scenario in (LOCAL_BUSINESS_REFORM, SANDBOX_PILOT, PLATFORM_CO_REGULATION)
+    for scenario in (
+        LOCAL_BUSINESS_REFORM,
+        SANDBOX_PILOT,
+        PLATFORM_CO_REGULATION,
+        EMPIRICAL_3091,
+    )
 }
 
 

@@ -22,8 +22,10 @@ Units and conventions
   the regime (permits, inspections, IT, casework).  It is kept on the
   alternative rather than on the regulator's profile so that a single number per
   alternative can be reported and compared.
-* All values are illustrative, expert-elicited inputs for demonstration.  They
-  are not official statistics and carry no legal authority.
+* Benefit and cost values are illustrative, expert-elicited inputs for
+  demonstration, not official statistics, and carry no legal authority.  The
+  exception is an :class:`AcceptancePrior`, whose counts come from a cited
+  published study (see :mod:`policy_impact_sim.empirical_priors`).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ __all__ = [
     "triangular",
     "lognormal",
     "beta",
+    "AcceptancePrior",
     "Stakeholder",
     "ConflictProfile",
     "StakeholderProfile",
@@ -217,6 +220,65 @@ def beta(mean: float, concentration: float) -> Distribution:
     return Distribution(DistributionKind.BETA, (mean, concentration))
 
 
+@dataclass(frozen=True)
+class AcceptancePrior:
+    """Probability that a proposed reform is accepted, from an empirical baseline.
+
+    ``probability`` is a bounded distribution on [0, 1] -- in practice a Beta
+    whose mean and concentration come from reported counts (for example 143
+    accepted of 1,131 statute-amendment proposals).  When a run draws "not
+    accepted", the proposal changes nothing, and the run is labelled with one of
+    the rejection types in ``outcome_mix`` so the report can show what kind of
+    failure is more likely.
+
+    ``source`` records where the counts come from.  A prior is only as good as
+    its citation: an :class:`AcceptancePrior` without a source is a guess wearing
+    a distribution.
+    """
+
+    probability: Distribution
+    outcome_mix: tuple[tuple[str, float], ...] = ()
+    source: str = ""
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        mean = self.probability.mean()
+        if not 0.0 <= mean <= 1.0:
+            raise ValueError(f"acceptance probability mean must lie in [0, 1], got {mean}")
+        seen: set[str] = set()
+        for key, share in self.outcome_mix:
+            if not key:
+                raise ValueError("outcome_mix keys cannot be empty")
+            if key in seen:
+                raise ValueError(f"outcome_mix repeats {key!r}")
+            seen.add(key)
+            if share < 0:
+                raise ValueError(f"outcome_mix share for {key!r} cannot be negative")
+        if self.outcome_mix:
+            total = sum(share for _, share in self.outcome_mix)
+            if abs(total - 1.0) > 1e-6:
+                raise ValueError(f"outcome_mix shares must sum to 1, got {total!r}")
+
+    def mix(self) -> dict[str, float]:
+        """Rejection-type shares as a mapping, in declared order."""
+        return {key: share for key, share in self.outcome_mix}
+
+    def draw(self, rng: random.Random) -> tuple[float, str]:
+        """Draw the acceptance probability and the outcome label for one run."""
+        probability = min(1.0, max(0.0, self.probability.sample(rng)))
+        if rng.random() < probability:
+            return probability, "accepted"
+        if not self.outcome_mix:
+            return probability, "not_accepted"
+        threshold = rng.random()
+        cumulative = 0.0
+        for key, share in self.outcome_mix:
+            cumulative += share
+            if threshold <= cumulative:
+                return probability, key
+        return probability, self.outcome_mix[-1][0]
+
+
 class Stakeholder(str, Enum):
     """The four stakeholder groups every alternative is assessed for."""
 
@@ -326,6 +388,10 @@ class PolicyAlternative:
     profiles: tuple[StakeholderProfile, ...]
     phase_in: tuple[float, ...] = (1.0, 1.0, 1.0, 1.0, 1.0)
     tags: tuple[str, ...] = ()
+    acceptance: AcceptancePrior | None = None
+    """Chance that the reform is accepted at all, when the alternative is a
+    *proposal* rather than a decision already taken.  ``None`` means the
+    alternative is treated as certain to be implemented."""
 
     def __post_init__(self) -> None:
         if not self.key or not self.key.replace("_", "").isalnum():
@@ -349,6 +415,11 @@ class PolicyAlternative:
                 raise ValueError(
                     f"alternative {self.key!r}: phase_in factors must lie in [0, 1]"
                 )
+        if self.acceptance is not None and not self.acceptance.source:
+            raise ValueError(
+                f"alternative {self.key!r}: an acceptance prior needs a source; "
+                "cite the study the counts come from"
+            )
 
     @property
     def stakeholders(self) -> tuple[Stakeholder, ...]:
@@ -420,6 +491,11 @@ class PolicyScenario:
                     f"scenario {self.key!r}: alternative {alt.key!r} needs at least "
                     f"{self.horizon} phase_in factors"
                 )
+        if self.baseline.acceptance is not None:
+            raise ValueError(
+                f"scenario {self.key!r}: the baseline is the status quo and cannot "
+                "carry an acceptance prior"
+            )
 
     @property
     def baseline(self) -> PolicyAlternative:
@@ -435,4 +511,9 @@ class PolicyScenario:
     def reform_keys(self) -> tuple[str, ...]:
         """All alternative keys other than the baseline, in declared order."""
         return tuple(alt.key for alt in self.alternatives if alt.key != self.baseline_key)
+
+    @property
+    def is_empirical(self) -> bool:
+        """True when at least one alternative carries an empirical acceptance prior."""
+        return any(alt.acceptance is not None for alt in self.alternatives)
 

@@ -15,6 +15,10 @@ import unittest
 from pathlib import Path
 
 from policy_impact_sim import (
+    EMPIRICAL_3091,
+    EMPIRICAL_BASELINE,
+    EMPIRICAL_TRACKS,
+    AcceptancePrior,
     ConflictProfile,
     Distribution,
     PolicyAlternative,
@@ -22,12 +26,17 @@ from policy_impact_sim import (
     SimulationConfig,
     Stakeholder,
     StakeholderProfile,
+    acceptance_prior,
     available_scenarios,
+    baseline_summary,
     beta,
     constant,
+    empirical_track,
     get_scenario,
     load_scenarios,
     lognormal,
+    outcome_mix,
+    prior_from_counts,
     simulate_scenario,
     summarise,
     triangular,
@@ -153,19 +162,24 @@ class ModelValidationTests(unittest.TestCase):
 
 
 class ScenarioTests(unittest.TestCase):
-    def test_three_builtin_scenarios(self) -> None:
+    def test_builtin_scenarios(self) -> None:
         keys = available_scenarios()
-        self.assertEqual(len(keys), 3)
+        self.assertEqual(len(keys), 4)
         self.assertEqual(
             set(keys),
-            {"local_business_reform", "sandbox_pilot", "platform_co_regulation"},
+            {
+                "local_business_reform",
+                "sandbox_pilot",
+                "platform_co_regulation",
+                "empirical_3091",
+            },
         )
 
-    def test_every_scenario_has_a_baseline_and_two_reforms(self) -> None:
+    def test_every_scenario_has_a_baseline_and_at_least_two_reforms(self) -> None:
         for scenario in load_scenarios():
-            self.assertEqual(len(scenario.alternatives), 3, scenario.key)
+            self.assertGreaterEqual(len(scenario.alternatives), 3, scenario.key)
             self.assertEqual(scenario.baseline.key, scenario.baseline_key)
-            self.assertEqual(len(scenario.reform_keys), 2, scenario.key)
+            self.assertGreaterEqual(len(scenario.reform_keys), 2, scenario.key)
             self.assertTrue(scenario.summary.strip())
             self.assertTrue(scenario.caveats)
 
@@ -276,7 +290,8 @@ class SimulatorTests(unittest.TestCase):
 
     def test_results_serialise_to_json(self) -> None:
         payload = json.loads(render_json([self.result]))
-        self.assertEqual(payload["format_version"], 1)
+        self.assertEqual(payload["format_version"], 2)
+        self.assertIsNone(payload["empirical_baseline"])
         scenario = payload["scenarios"][0]
         self.assertEqual(scenario["scenario"]["key"], "sandbox_pilot")
         self.assertEqual(len(scenario["alternatives"]), 3)
@@ -354,21 +369,262 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(cli_main(["--list-scenarios"]), 0)
 
 
+class EmpiricalPriorTests(unittest.TestCase):
+    """The 3,091-case baseline must be internally consistent and traceable."""
+
+    def test_sample_totals_reconcile(self) -> None:
+        baseline = EMPIRICAL_BASELINE
+        self.assertEqual(baseline.sample_size, 3091)
+        self.assertEqual(baseline.accepted_total, 410)
+        self.assertAlmostEqual(baseline.acceptance_rate, 0.1326, places=4)
+
+    def test_every_group_sums_to_the_sample(self) -> None:
+        for key in (
+            "outcomes",
+            "legal_forms",
+            "tiers",
+            "years",
+            "regions",
+            "ministries",
+            "policy_areas",
+            "regulatory_politics",
+        ):
+            group = EMPIRICAL_BASELINE.group(key)
+            self.assertEqual(group.total, 3091, key)
+            self.assertEqual(group.accepted_total, 410, key)
+
+    def test_reported_counts_and_rates_agree(self) -> None:
+        baseline = EMPIRICAL_BASELINE
+        for row in baseline.legal_forms.all_rows:
+            self.assertAlmostEqual(
+                row.acceptance_rate, (row.accepted or 0) / row.count, delta=1e-4
+            )
+        self.assertAlmostEqual(baseline.outcome("rejected_hard").share, 1534 / 3091, delta=1e-4)
+        self.assertAlmostEqual(baseline.outcome("delayed").share, 347 / 3091, delta=1e-4)
+
+    def test_outcome_shares_sum_to_one(self) -> None:
+        total = sum(row.share for row in EMPIRICAL_BASELINE.outcomes.all_rows)
+        self.assertAlmostEqual(total, 1.0, places=4)
+
+    def test_legal_form_tracks_reproduce_the_reported_rows(self) -> None:
+        statute = EMPIRICAL_BASELINE.track_stat(empirical_track("statute"))
+        self.assertEqual((statute.count, statute.accepted), (1131, 143))
+        subordinate = EMPIRICAL_BASELINE.track_stat(empirical_track("subordinate_statute"))
+        self.assertEqual((subordinate.count, subordinate.accepted), (1418, 194))
+        administrative = EMPIRICAL_BASELINE.track_stat(empirical_track("administrative_rule"))
+        self.assertEqual((administrative.count, administrative.accepted), (428, 61))
+
+    def test_prior_mean_matches_the_reported_rate(self) -> None:
+        for track in EMPIRICAL_TRACKS:
+            prior = acceptance_prior(track.key)
+            stat = EMPIRICAL_BASELINE.track_stat(track)
+            self.assertAlmostEqual(prior.probability.mean(), stat.acceptance_rate, places=4)
+            self.assertTrue(prior.source.strip())
+
+    def test_prior_handles_a_zero_acceptance_row(self) -> None:
+        # The National Court Administration accepted 0 of 36 proposals; a beta
+        # prior must stay inside (0, 1) rather than becoming degenerate.
+        self.assertEqual(EMPIRICAL_BASELINE.ministries.row("ncoa").accepted, 0)
+        prior = prior_from_counts(0, 36)
+        self.assertGreater(prior.probability.mean(), 0.0)
+        self.assertLess(prior.probability.mean(), 0.03)
+        rng = random.Random(3)
+        samples = [prior.probability.sample(rng) for _ in range(200)]
+        self.assertTrue(all(0.0 <= value <= 1.0 for value in samples))
+
+    def test_prior_from_counts_matches_the_rate(self) -> None:
+        prior = prior_from_counts(143, 1131)
+        self.assertAlmostEqual(prior.probability.mean(), 143 / 1131, places=4)
+
+    def test_outcome_mix_is_a_distribution(self) -> None:
+        mix = dict(outcome_mix())
+        self.assertNotIn("accepted", mix)
+        self.assertAlmostEqual(sum(mix.values()), 1.0, places=6)
+        self.assertIn("rejected_hard", mix)
+        self.assertIn("delayed", mix)
+
+    def test_unknown_track_is_reported_with_options(self) -> None:
+        with self.assertRaises(KeyError) as context:
+            empirical_track("ordinance")
+        self.assertIn("statute", str(context.exception))
+
+    def test_baseline_summary_is_json_ready(self) -> None:
+        payload = baseline_summary()
+        json.dumps(payload)
+        self.assertEqual(payload["baseline"]["sample_size"], 3091)
+        self.assertEqual(len(payload["tracks"]), 3)
+
+    def test_acceptance_prior_rejects_a_bad_mix(self) -> None:
+        with self.assertRaises(ValueError):
+            AcceptancePrior(probability=beta(0.13, 100), outcome_mix=(("a", 0.5),))
+
+    def test_acceptance_prior_needs_a_source_in_a_scenario(self) -> None:
+        prior = AcceptancePrior(probability=beta(0.13, 100), outcome_mix=())
+        with self.assertRaises(ValueError):
+            PolicyAlternative(
+                key="unsourced",
+                name="Unsourced",
+                summary="",
+                mechanism="",
+                admin_burden=constant(1.0),
+                profiles=tuple(
+                    StakeholderProfile(
+                        stakeholder=stakeholder,
+                        annual_benefit=constant(1.0),
+                        compliance_rate=constant(1.0),
+                    )
+                    for stakeholder in Stakeholder
+                ),
+                acceptance=prior,
+            )
+
+
+class EmpiricalSimulationTests(unittest.TestCase):
+    """The empirical preset must behave like the priors say it should."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.scenario = EMPIRICAL_3091
+        cls.config = SimulationConfig(runs=3000, seed=424242)
+        cls.result = simulate_scenario(cls.scenario, cls.config)
+
+    def test_scenario_is_registered_and_flagged_empirical(self) -> None:
+        self.assertIs(get_scenario("empirical_3091"), self.scenario)
+        self.assertTrue(self.scenario.is_empirical)
+        self.assertFalse(get_scenario("sandbox_pilot").is_empirical)
+
+    def test_baseline_is_a_zero_status_quo(self) -> None:
+        baseline = self.result.baseline
+        self.assertFalse(baseline.has_acceptance)
+        self.assertEqual(baseline.npv.mean, 0.0)
+        self.assertEqual(baseline.npv.high, 0.0)
+
+    def test_each_track_carries_an_empirical_prior(self) -> None:
+        for key in self.scenario.reform_keys:
+            alternative = self.result.alternative(key)
+            self.assertTrue(alternative.has_acceptance, key)
+            prior = acceptance_prior(key)
+            self.assertAlmostEqual(
+                alternative.acceptance_prior, prior.probability.mean(), places=9
+            )
+
+    def test_simulated_acceptance_matches_the_prior(self) -> None:
+        for key in self.scenario.reform_keys:
+            alternative = self.result.alternative(key)
+            realised = alternative.realised_acceptance
+            assert realised is not None
+            self.assertAlmostEqual(realised.mean, alternative.acceptance_prior, delta=0.003)
+            self.assertLess(realised.low, realised.mean)
+            self.assertGreater(realised.high, realised.mean)
+
+    def test_outcome_shares_partition_the_runs(self) -> None:
+        for key in self.scenario.reform_keys:
+            shares = self.result.alternative(key).outcome_shares
+            assert shares is not None
+            self.assertAlmostEqual(sum(shares.values()), 1.0, places=6)
+            self.assertGreater(shares["accepted"], 0.0)
+            self.assertGreater(shares["rejected_hard"], shares["delayed"])
+
+    def test_rejected_runs_change_nothing(self) -> None:
+        alternative = self.result.alternative("statute")
+        shares = alternative.outcome_shares or {}
+        zeros = sum(1 for value in alternative.npv_samples if value == 0.0)
+        expected = self.config.runs * (1.0 - shares.get("accepted", 0.0))
+        self.assertAlmostEqual(zeros, expected, delta=2)
+
+    def test_expected_npv_is_the_acceptance_weighted_reform_npv(self) -> None:
+        for key in self.scenario.reform_keys:
+            alternative = self.result.alternative(key)
+            shares = alternative.outcome_shares or {}
+            accepted = [value for value in alternative.npv_samples if value != 0.0]
+            self.assertTrue(accepted)
+            conditional_mean = sum(accepted) / len(accepted)
+            self.assertAlmostEqual(
+                alternative.npv.mean,
+                conditional_mean * shares["accepted"],
+                delta=1e-9,
+            )
+
+    def test_acceptance_ordering_follows_the_reported_rates(self) -> None:
+        statute = self.result.alternative("statute").acceptance_prior
+        administrative = self.result.alternative("administrative_rule").acceptance_prior
+        assert statute is not None and administrative is not None
+        self.assertLess(statute, administrative)
+        self.assertGreater(self.result.alternative("administrative_rule").npv.mean, 0)
+
+    def test_empirical_run_is_reproducible(self) -> None:
+        repeat = simulate_scenario(self.scenario, SimulationConfig(runs=300, seed=424242))
+        reference = simulate_scenario(self.scenario, SimulationConfig(runs=300, seed=424242))
+        for key in repeat.order:
+            self.assertAlmostEqual(
+                repeat.alternative(key).npv.mean,
+                reference.alternative(key).npv.mean,
+                places=12,
+            )
+
+
+class EmpiricalReportTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.result = simulate_scenario(EMPIRICAL_3091, SimulationConfig(runs=400, seed=99))
+
+    def test_html_shows_the_baseline_banner(self) -> None:
+        document = render_html([self.result])
+        self.assertIn("3,091건 실증 기준선", document)
+        self.assertIn("13.26%", document)
+        self.assertIn("49.63%", document)
+        self.assertIn("12.64%", document)
+        self.assertIn("이기영", document)
+
+    def test_html_has_the_acceptance_card(self) -> None:
+        document = render_html([self.result])
+        self.assertIn("수용·반려·지연 리스크", document)
+        self.assertIn("Prior overlap", document)
+        self.assertIn("empirical-baseline", document)
+
+    def test_illustrative_report_has_no_banner(self) -> None:
+        illustrative = simulate_scenario(
+            get_scenario("sandbox_pilot"), SimulationConfig(runs=80, seed=2)
+        )
+        document = render_html([illustrative])
+        self.assertNotIn("3,091건 실증 기준선", document)
+        self.assertTrue(document.startswith("<!doctype html>"))
+
+    def test_terminal_report_states_the_baseline(self) -> None:
+        text = render_terminal(self.result, color=False)
+        self.assertIn("Empirical acceptance", text)
+        self.assertIn("baseline 13.26%", text)
+        self.assertIn("rejection mix", text)
+
+    def test_json_carries_the_baseline(self) -> None:
+        payload = json.loads(render_json([self.result]))
+        self.assertEqual(payload["format_version"], 2)
+        baseline = payload["empirical_baseline"]["baseline"]
+        self.assertEqual(baseline["sample_size"], 3091)
+        alternative = payload["scenarios"][0]["alternatives"][1]
+        self.assertIsNotNone(alternative["acceptance"])
+        self.assertGreater(alternative["acceptance"]["prior_mean"], 0.0)
+
+
 class ConfidentialityTests(unittest.TestCase):
-    """Guard rails: the package must never ship personal or private material."""
+    """Guard rails: no contact details, and empirical numbers must be cited."""
 
     EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
     PHONE = re.compile(r"\b01[016789][-\s]?\d{3,4}[-\s]?\d{4}\b")
-    PRIVATE_DATASET = re.compile(r"3[,.]?091")
 
-    def test_sources_contain_no_contact_details_or_private_dataset(self) -> None:
+    def test_sources_contain_no_contact_details(self) -> None:
         for path in sorted(PACKAGE_DIR.glob("*.py")):
             text = path.read_text(encoding="utf-8")
             self.assertIsNone(self.EMAIL.search(text), f"email-like string in {path.name}")
             self.assertIsNone(self.PHONE.search(text), f"phone-like string in {path.name}")
-            self.assertIsNone(
-                self.PRIVATE_DATASET.search(text), f"private dataset figure in {path.name}"
-            )
+
+    def test_empirical_statistics_carry_their_source(self) -> None:
+        self.assertIn("이기영", EMPIRICAL_BASELINE.citation)
+        self.assertIn("2026", EMPIRICAL_BASELINE.citation)
+        self.assertTrue(EMPIRICAL_BASELINE.citation_en.strip())
+        for track in EMPIRICAL_TRACKS:
+            prior = EMPIRICAL_BASELINE.track_prior(track)
+            self.assertIn("이기영", prior.source)
 
     def test_report_has_no_personal_identifiers(self) -> None:
         result = simulate_scenario(get_scenario("local_business_reform"), SimulationConfig(runs=50))
