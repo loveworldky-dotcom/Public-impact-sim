@@ -29,6 +29,9 @@ Transcription rules
 * The outcome distribution printed in the source names categories that add up to
   3,017 of 3,091 cases; the 74 unlabelled cases are kept as a separate
   ``unassigned`` row rather than redistributed.
+* Odds ratios and significance levels in :class:`EffectEstimate` are transcribed
+  as printed, including p-values the source gives as an inequality ("<.001").
+  A non-significant coefficient is kept as non-significant rather than dropped.
 
 This module is data plus priors.  It contains no simulation logic: the priors it
 builds are consumed by :mod:`policy_impact_sim.models` and
@@ -47,6 +50,8 @@ __all__ = [
     "EmpiricalGroup",
     "EmpiricalBaseline",
     "TrackDefinition",
+    "EffectEstimate",
+    "JointTest",
     "EMPIRICAL_BASELINE",
     "EMPIRICAL_TRACKS",
     "empirical_baseline",
@@ -183,6 +188,64 @@ class EmpiricalGroup:
 
 
 @dataclass(frozen=True)
+class EffectEstimate:
+    """One reported logistic-regression coefficient, as an odds ratio."""
+
+    model: str
+    outcome_key: str
+    label: str
+    label_ko: str
+    reference: str
+    reference_ko: str
+    odds_ratio: float
+    p_text: str
+    significant: bool
+    note: str = ""
+
+    def __post_init__(self) -> None:
+        if self.odds_ratio <= 0:
+            raise ValueError(f"{self.outcome_key}: odds ratio must be positive")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "key": self.outcome_key,
+            "label": self.label,
+            "label_ko": self.label_ko,
+            "reference": self.reference,
+            "reference_ko": self.reference_ko,
+            "odds_ratio": self.odds_ratio,
+            "p": self.p_text,
+            "significant": self.significant,
+            "note": self.note,
+        }
+
+
+@dataclass(frozen=True)
+class JointTest:
+    """A reported Wald joint test for one group of explanatory variables."""
+
+    model: str
+    term: str
+    term_ko: str
+    chi_square: float
+    df: int
+    p_text: str
+    significant: bool
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "model": self.model,
+            "term": self.term,
+            "term_ko": self.term_ko,
+            "chi_square": self.chi_square,
+            "df": self.df,
+            "p": self.p_text,
+            "significant": self.significant,
+        }
+
+
+@dataclass(frozen=True)
 class TrackDefinition:
     """A way of grouping legal forms into one reform route.
 
@@ -225,6 +288,9 @@ class EmpiricalBaseline:
     caveats: tuple[str, ...] = ()
     citation: str = SOURCE_CITATION
     citation_en: str = SOURCE_NOTE_EN
+    logit_effects: tuple[EffectEstimate, ...] = ()
+    joint_tests: tuple[JointTest, ...] = ()
+    model_fit: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.sample_size <= 0:
@@ -336,6 +402,9 @@ class EmpiricalBaseline:
             "regulatory_politics": self.regulatory_politics.as_dict(),
             "findings": list(self.findings),
             "caveats": list(self.caveats),
+            "logit_effects": [effect.as_dict() for effect in self.logit_effects],
+            "joint_tests": [test.as_dict() for test in self.joint_tests],
+            "model_fit": dict(self.model_fit),
         }
 
 
@@ -743,6 +812,126 @@ EMPIRICAL_BASELINE = EmpiricalBaseline(
         "for the pool only. Applying it to a single track is an allocation assumption.",
         "Only aggregate published statistics are embedded here; no proposal text, row-level "
         "record or institution-level identifier is included.",
+    ),
+    logit_effects=(
+        EffectEstimate(
+            model="ministry", outcome_key="ministry:mcst",
+            label="Ministry of Culture, Sports and Tourism", label_ko="문화체육관광부",
+            reference="Ministry of Land, Infrastructure and Transport", reference_ko="국토교통부",
+            odds_ratio=2.74, p_text="<.001", significant=True,
+        ),
+        EffectEstimate(
+            model="ministry", outcome_key="ministry:mois",
+            label="Ministry of the Interior and Safety", label_ko="행정안전부",
+            reference="Ministry of Land, Infrastructure and Transport", reference_ko="국토교통부",
+            odds_ratio=1.80, p_text=".002", significant=True,
+        ),
+        EffectEstimate(
+            model="ministry", outcome_key="ministry:mohw",
+            label="Ministry of Health and Welfare", label_ko="보건복지부",
+            reference="Ministry of Land, Infrastructure and Transport", reference_ko="국토교통부",
+            odds_ratio=0.85, p_text=".59-.65", significant=False,
+            note="Not distinguishable from the reference ministry; the source reports p=.59~.65 "
+            "for this group of ministries.",
+        ),
+        EffectEstimate(
+            model="ministry", outcome_key="ministry:motie",
+            label="Ministry of Trade, Industry and Energy", label_ko="산업통상자원부",
+            reference="Ministry of Land, Infrastructure and Transport", reference_ko="국토교통부",
+            odds_ratio=0.85, p_text=".59-.65", significant=False,
+        ),
+        EffectEstimate(
+            model="ministry", outcome_key="ministry:moel",
+            label="Ministry of Employment and Labour", label_ko="고용노동부",
+            reference="Ministry of Land, Infrastructure and Transport", reference_ko="국토교통부",
+            odds_ratio=0.79, p_text=".59-.65", significant=False,
+        ),
+        EffectEstimate(
+            model="policy_area", outcome_key="policy_area:land",
+            label="Land and urban development", label_ko="국토도시개발",
+            reference="Housing and construction", reference_ko="주택건축",
+            odds_ratio=0.41, p_text="<.05", significant=True,
+        ),
+        EffectEstimate(
+            model="policy_area", outcome_key="policy_area:transport",
+            label="Transport and logistics", label_ko="교통·물류",
+            reference="Housing and construction", reference_ko="주택건축",
+            odds_ratio=0.45, p_text="<.01", significant=True,
+        ),
+        EffectEstimate(
+            model="policy_area", outcome_key="policy_area:welfare",
+            label="Welfare", label_ko="복지",
+            reference="Housing and construction", reference_ko="주택건축",
+            odds_ratio=0.48, p_text="<.05", significant=True,
+        ),
+        EffectEstimate(
+            model="policy_area", outcome_key="policy_area:livestock",
+            label="Livestock", label_ko="축산",
+            reference="Housing and construction", reference_ko="주택건축",
+            odds_ratio=2.67, p_text="<.01", significant=True,
+        ),
+        EffectEstimate(
+            model="policy_area", outcome_key="policy_area:tourism",
+            label="Tourism", label_ko="관광",
+            reference="Housing and construction", reference_ko="주택건축",
+            odds_ratio=2.48, p_text="<.01", significant=True,
+        ),
+        EffectEstimate(
+            model="framing", outcome_key="framing:unclassified",
+            label="No discovery area recorded (미분류)", label_ko="발굴영역 미분류",
+            reference="Other", reference_ko="기타",
+            odds_ratio=0.28, p_text="<.001", significant=True,
+            note="Framing works through its presence, not its type: an unlabelled proposal "
+            "was the least likely to be accepted.",
+        ),
+        EffectEstimate(
+            model="salience", outcome_key="salience:high",
+            label="High salience", label_ko="고현저성",
+            reference="Low salience", reference_ko="저현저성",
+            odds_ratio=0.78, p_text=".040", significant=True,
+            note="Negative, the opposite of the Gormley/Neshkova expectation (H1 rejected).",
+        ),
+        EffectEstimate(
+            model="salience", outcome_key="salience:complexity",
+            label="High complexity", label_ko="고복잡성",
+            reference="Low complexity", reference_ko="저복잡성",
+            odds_ratio=0.79, p_text=".032", significant=True,
+        ),
+        EffectEstimate(
+            model="salience", outcome_key="salience:interaction",
+            label="High salience × high complexity", label_ko="현저성×복잡성 상호작용",
+            reference="Low salience, low complexity", reference_ko="저현저·저복잡",
+            odds_ratio=2.70, p_text="<.001", significant=True,
+            note="The complexity effect holds only where salience is low (H2 supported "
+            "conditionally, in Board Room Politics).",
+        ),
+        EffectEstimate(
+            model="controls", outcome_key="controls:tier",
+            label="Basic local government (vs metropolitan)", label_ko="기초자치단체",
+            reference="Metropolitan government", reference_ko="광역자치단체",
+            odds_ratio=0.84, p_text=".408/.416", significant=False,
+            note="Model 1 OR=0.84 (p=.408); model 2 OR=0.85 (p=.416). Fiscal independence "
+            "(p=.343/.375) and population (p=.545/.587) were also non-significant.",
+        ),
+    ),
+    joint_tests=(
+        JointTest("ministry", "ministry", "소관부처", 38.2, 20, ".008", True),
+        JointTest("ministry", "legal_form", "법령형식", 5.7, 4, ".225", False),
+        JointTest("ministry", "framing", "발굴영역", 46.9, 6, "<.001", True),
+        JointTest("ministry", "year", "연도", 10.1, 2, ".006", True),
+        JointTest("policy_area", "policy_area", "정책영역", 164.3, 34, "<.001", True),
+        JointTest("policy_area", "legal_form", "법령형식", 6.2, 4, ".183", False),
+        JointTest("policy_area", "framing", "발굴영역", 53.8, 6, "<.001", True),
+        JointTest("policy_area", "year", "연도", 12.4, 2, ".002", True),
+    ),
+    model_fit=(
+        ("N", "3,091"),
+        ("McFadden R2 (ministry model)", "0.034"),
+        ("McFadden R2 (policy-area model)", "0.053"),
+        ("AUC (ministry model)", "0.634"),
+        ("AUC (policy-area model)", "0.667"),
+        ("-2 log likelihood (ministry model)", "2,336.2"),
+        ("-2 log likelihood (policy-area model)", "2,291.3"),
     ),
 )
 

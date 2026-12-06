@@ -453,6 +453,31 @@ class EmpiricalPriorTests(unittest.TestCase):
         json.dumps(payload)
         self.assertEqual(payload["baseline"]["sample_size"], 3091)
         self.assertEqual(len(payload["tracks"]), 3)
+        self.assertIn("logit_effects", payload["baseline"])
+        self.assertIn("joint_tests", payload["baseline"])
+
+    def test_logit_effects_are_transcribed_with_their_significance(self) -> None:
+        effects = EMPIRICAL_BASELINE.logit_effects
+        self.assertGreaterEqual(len(effects), 14)
+        for effect in effects:
+            self.assertGreater(effect.odds_ratio, 0.0, effect.outcome_key)
+            self.assertTrue(effect.p_text.strip(), effect.outcome_key)
+            self.assertTrue(effect.reference.strip(), effect.outcome_key)
+        significant = {effect.outcome_key for effect in effects if effect.significant}
+        self.assertIn("ministry:mcst", significant)
+        self.assertIn("policy_area:transport", significant)
+        self.assertNotIn("ministry:mohw", significant)
+
+    def test_legal_form_is_not_significant(self) -> None:
+        # H5 was rejected: the legal-form gradient is descriptive only, and the
+        # dataset must say so rather than implying the tracks are separable.
+        legal_form = [
+            test for test in EMPIRICAL_BASELINE.joint_tests if test.term == "legal_form"
+        ]
+        self.assertEqual(len(legal_form), 2)
+        for test in legal_form:
+            self.assertFalse(test.significant)
+        self.assertEqual(dict(EMPIRICAL_BASELINE.model_fit)["N"], "3,091")
 
     def test_acceptance_prior_rejects_a_bad_mix(self) -> None:
         with self.assertRaises(ValueError):

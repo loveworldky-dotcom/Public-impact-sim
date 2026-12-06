@@ -175,6 +175,29 @@ Two cautions, which the report also prints:
 traceable to a printed table, only aggregates embedded, never proposal texts or
 row-level records.
 
+The source's logistic models are embedded as well (`logit_effects`, `joint_tests`,
+`model_fit` in the JSON), with their reported odds ratios against the reference
+category:
+
+| What | Odds ratio | p |
+| --- | ---: | --- |
+| Culture, Sports and Tourism (vs Land/Infrastructure/Transport) | 2.74 | <.001 |
+| Interior and Safety (vs Land/Infrastructure/Transport) | 1.80 | .002 |
+| Land and urban development (vs housing) | 0.41 | <.05 |
+| Transport and logistics (vs housing) | 0.45 | <.01 |
+| Welfare (vs housing) | 0.48 | <.05 |
+| Livestock (vs housing) | 2.67 | <.01 |
+| Tourism (vs housing) | 2.48 | <.01 |
+| High salience (vs low) | 0.78 | .040 |
+| High complexity (vs low) | 0.79 | .032 |
+| High salience × high complexity | 2.70 | <.001 |
+| No discovery area recorded (vs other) | 0.28 | <.001 |
+
+Joint tests: ministry χ²=38.2 (df 20, p=.008), policy area χ²=164.3 (df 34,
+p<.001), framing χ²=46.9/53.8 (df 6, p<.001), year χ²=10.1/12.4, legal form
+χ²=5.7/6.2 (df 4, p=.225/.183 — not significant). Model fit: McFadden R²
+0.034/0.053, AUC 0.634/0.667, N=3,091 with cluster-robust standard errors.
+
 ## How the model works
 
 For one run and one alternative, every stakeholder group draws its parameters
