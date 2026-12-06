@@ -3,7 +3,6 @@
 **A Monte Carlo policy and regulatory impact simulator for multi-stakeholder
 cost–benefit and risk analysis.**
 
-[![tests](https://github.com/loveworldky-dotcom/policy-impact-sim/actions/workflows/tests.yml/badge.svg)](https://github.com/loveworldky-dotcom/policy-impact-sim/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
