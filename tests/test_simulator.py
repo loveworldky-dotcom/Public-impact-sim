@@ -6,6 +6,8 @@ Runs under both pytest (``python -m pytest``) and the standard library
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import math
 import random
@@ -343,19 +345,22 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             html_path = Path(directory) / "nested" / "report.html"
             json_path = Path(directory) / "results.json"
-            code = cli_main(
-                [
-                    "--runs",
-                    "60",
-                    "--scenario",
-                    "platform_co_regulation",
-                    "--output-html",
-                    str(html_path),
-                    "--output-json",
-                    str(json_path),
-                    "--quiet",
-                ]
-            )
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                code = cli_main(
+                    [
+                        "--runs",
+                        "60",
+                        "--scenario",
+                        "platform_co_regulation",
+                        "--output-html",
+                        str(html_path),
+                        "--output-json",
+                        str(json_path),
+                        "--quiet",
+                    ]
+                )
             self.assertEqual(code, 0)
             self.assertTrue(html_path.is_file())
             self.assertGreater(html_path.stat().st_size, 5_000)
@@ -363,10 +368,16 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(len(payload["scenarios"]), 1)
 
     def test_cli_reports_unknown_scenario_without_traceback(self) -> None:
-        self.assertEqual(cli_main(["--scenario", "nope", "--runs", "30"]), 2)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            self.assertEqual(cli_main(["--scenario", "nope", "--runs", "30"]), 2)
 
     def test_cli_list_scenarios(self) -> None:
-        self.assertEqual(cli_main(["--list-scenarios"]), 0)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+            io.StringIO()
+        ):
+            self.assertEqual(cli_main(["--list-scenarios"]), 0)
 
 
 class EmpiricalPriorTests(unittest.TestCase):

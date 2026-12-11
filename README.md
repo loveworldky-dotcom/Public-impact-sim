@@ -4,6 +4,7 @@
 cost–benefit and risk analysis.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Tests](https://github.com/loveworldky-dotcom/Public-impact-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/loveworldky-dotcom/Public-impact-sim/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
 
 Regulatory decisions are made under uncertainty, and they distribute gains and
@@ -437,6 +438,6 @@ If you use this in research or a policy memo, cite the repository:
 
 ```
 Lee, K. (2026). policy-impact-sim: Monte Carlo policy and regulatory impact
-simulator (Version 0.2.0) [Computer software].
+simulator (Version 0.2.1) [Computer software].
 https://github.com/loveworldky-dotcom/Public-impact-sim
 ```
